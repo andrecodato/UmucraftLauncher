@@ -8,6 +8,7 @@ const { httpGetJson } = require('../utils/http');
 const { describeNetworkError } = require('../utils/netErrors');
 const { fetchManifest } = require('../services/manifestService');
 const { syncMods, syncExtras } = require('../services/modSyncService');
+const { syncFiles, forgetFileState } = require('../services/fileSyncService');
 const { getRequiredJavaVersion, launchMinecraft } = require('../services/minecraftLauncher');
 const { ensureVersionJson, slugify } = require('../services/versionInstaller');
 const state = require('../state');
@@ -20,9 +21,9 @@ function registerLauncherIpc() {
     };
   });
 
-  ipcMain.handle('fetch-manifest', async () => {
+  ipcMain.handle('fetch-manifest', async (_, opts = {}) => {
     try {
-      const manifest = await fetchManifest();
+      const manifest = await fetchManifest(opts.channel);
       fs.writeFileSync(
         path.join(BASE_DIR, 'cache', 'manifest.json'),
         JSON.stringify(manifest, null, 2)
@@ -90,18 +91,24 @@ function registerLauncherIpc() {
 
       send('status', 'Sincronizando mods...');
       send('phase', 'mods');
-      const updatedCount = await syncMods(profileManifest, instanceDir);
-
-      if (updatedCount > 0) {
-        log(`${updatedCount} mod(s) atualizado(s).`);
+      if (profileManifest.filesIndexUrl && profileManifest.objectsBaseUrl) {
+        // Release no formato novo: baixa só os arquivos que mudaram.
+        await syncFiles(profileManifest, instanceDir);
       } else {
-        log('Todos os mods estão atualizados!');
-      }
+        // Release antiga (ou servidor ainda não atualizado): zip inteiro.
+        forgetFileState(instanceDir);
+        const updatedCount = await syncMods(profileManifest, instanceDir);
+        if (updatedCount > 0) {
+          log(`${updatedCount} mod(s) atualizado(s).`);
+        } else {
+          log('Todos os mods estão atualizados!');
+        }
 
-      send('status', 'Sincronizando config/shaders...');
-      const updatedExtras = await syncExtras(profileManifest, instanceDir);
-      if (updatedExtras > 0) {
-        log('Config/shaders/extras atualizados.');
+        send('status', 'Sincronizando config/shaders...');
+        const updatedExtras = await syncExtras(profileManifest, instanceDir);
+        if (updatedExtras > 0) {
+          log('Config/shaders/extras atualizados.');
+        }
       }
 
       return {

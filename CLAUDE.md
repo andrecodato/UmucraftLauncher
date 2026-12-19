@@ -14,9 +14,13 @@ npm run build             # instalador Windows (dist/)
 npm run build:linux       # AppImage
 npm run build:mac         # dmg
 npm run publish-launcher  # build + publica no file-server na hora (fallback manual, veja abaixo)
+npm test                  # node:test em test/ (sync do launcher + integração com o publisher Python)
+npm run test:server       # unittest do file-server (publisher; painel se tiver flask)
 ```
 
-Não há suíte de testes automatizada neste projeto ainda.
+`npm test` sobe o `publisher.py` de verdade e um servidor HTTP local para
+conferir que o que o servidor publica é o que o launcher entende — se mexer
+no formato de `files.json`/manifest de um lado, rode os dois.
 
 ## Workflow de git
 
@@ -60,9 +64,31 @@ Não usa GitHub raw nem Dropbox pro `.exe` — é self-hosted no file-server
 local e sobe via SSH na hora, pulando a fila do Actions/timer. Útil pra
 hotfix urgente.
 
-Mods (`mods.zip`) seguem um fluxo totalmente separado e **não** passam por
-git/GitHub Actions — é o `watcher.py` no file-server observando uma pasta
-de rede (Samba), veja `deploy/file-server/README.md`.
+Modpacks seguem um fluxo totalmente separado e **não** passam por
+git/GitHub Actions: upload do zip no painel `/admin/` do file-server →
+prévia → publicar no canal `beta` ou `stable` (releases imutáveis, rollback
+num clique). Detalhes em `deploy/file-server/README.md`.
+
+Código do próprio file-server: `sudo umucraft-update` no container (git
+pull + testes + restart). Não precisa mais de `scp`.
+
+## Modelo de publicação (file-server ↔ launcher)
+
+- `publisher.py` é o único lugar que escreve o que o player recebe. Painel e
+  watcher (Samba, legado) só chamam ele. `manifest.json` é **gerado** a
+  partir de `state/site.json` + `state/channels.json` — nunca editar à mão.
+- Cada arquivo do pack vai uma vez para `www/objects/<sha1[:2]>/<sha1>`;
+  cada release tem `files.json` (`path`, `sha1`, `size`, `kind: mod|extra`).
+  O launcher (`fileSyncService.js`) baixa só o que falta. Campos no
+  manifest: `filesIndexUrl`, `filesIndexSha1`, `objectsBaseUrl`, `releaseId`.
+- Compatibilidade: toda release também publica `modsZipUrl`/`extrasZipUrl`
+  (launcher < 1.2.0 e release `legacy-…` importada do formato antigo). O
+  launcher novo cai no sync por zip quando não há `filesIndexUrl`.
+- Semântica do sync que não pode mudar sem pensar: `mods/` é do servidor
+  (qualquer coisa fora do índice sai); extras só são sobrescritos quando o
+  *servidor* mudou aquele arquivo desde o último sync (o player pode editar
+  `options.txt`); nada toca a instância até tudo estar baixado
+  (`.umu-staging/`, depois rename).
 
 ## Camada de rede
 
@@ -152,7 +178,22 @@ saturada é o caminho mais curto para `ECONNRESET`.
   usuário estiver usando o PC ao mesmo tempo. Avise antes de automatizar
   cliques, ou prefira só ler logs/screenshot sem interagir.
 
+- **Objects sem extensão não são cacheados pelo Cloudflare por padrão.**
+  O CF só guarda na borda extensões conhecidas; `/objects/ab/abcd…` não tem
+  nenhuma. Sem a Cache Rule descrita em `deploy/file-server/README.md`, todo
+  download de player bate no servidor de casa. O nginx já manda
+  `Cache-Control: immutable` — é seguro porque o conteúdo de um caminho de
+  object/release nunca muda.
+
+- **Watcher sem memória republicava pasta velha.** Antes, reiniciar o
+  watcher reconstruía tudo a partir da pasta Samba. Com o painel publicando
+  em paralelo, isso sobrescreveria uma release nova com a pasta antiga. Por
+  isso `publish_staging` guarda o fingerprint em `state/watcher.json` e só
+  publica quando a pasta muda de fato.
+
 - **`extras.zip`/`mods.zip` cacheados no Cloudflare com conteúdo velho.**
+  (Histórico/legado: releases novas usam caminhos imutáveis com o md5 no
+  nome do zip, então isso não acontece mais.)
   O `nginx` não manda `Cache-Control`, então o Cloudflare aplica o cache
   padrão dele por extensão de arquivo (`.zip` entra nessa lista) mesmo sem
   header nenhum — por padrão ~4h (`max-age=14400`) na borda. Quando o

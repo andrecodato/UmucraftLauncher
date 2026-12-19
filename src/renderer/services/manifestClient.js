@@ -5,7 +5,7 @@ import { populateNewsTab } from '../pages/newsPage.js';
 import { createProfileCard, updateProfileCardPing } from '../components/profileCard.js';
 
 export async function loadManifest(silent = true) {
-  const result = await window.launcher.fetchManifest();
+  const result = await window.launcher.fetchManifest({ channel: appState.config.channel || 'stable' });
 
   if (!result.ok) {
     if (!silent) alert('Nao foi possivel conectar ao servidor: ' + result.error);
@@ -102,8 +102,14 @@ export function updateVersionBadges() {
   $('java-badge').textContent = 'Java ' + javaVer;
 
   const modsBadge = $('mods-badge');
-  if (prof.modsVersion) {
-    modsBadge.textContent = 'Mods v' + prof.modsVersion.slice(0, 7);
+  // releaseId (formato novo, ex: 20261219-153000) é legível; o modsVersion
+  // antigo é um md5 e só serve pra diferenciar versões.
+  const beta = prof.channel === 'beta' ? ' beta' : '';
+  if (prof.releaseId && !prof.releaseId.startsWith('legacy-')) {
+    const date = prof.releaseId.slice(0, 8).replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2/$1');
+    modsBadge.textContent = `Mods${beta} de ${date}`;
+  } else if (prof.modsVersion) {
+    modsBadge.textContent = `Mods${beta} v` + prof.modsVersion.slice(0, 7);
   } else {
     modsBadge.textContent = 'Sem mods';
   }

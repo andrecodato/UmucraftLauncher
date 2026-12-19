@@ -86,6 +86,7 @@ src/
 │   │   ├── profileService.js      #   Criação do perfil padrão + download do client MC
 │   │   ├── manifestService.js     #   Fetch do manifest remoto
 │   │   ├── modSyncService.js      #   Sincronização de mods (download zip + verificação MD5 + extração)
+│   │   ├── fileSyncService.js     #   Sync incremental por arquivo (files.json + objects por sha1)
 │   │   ├── versionInstaller.js    #   Client vanilla + import do version.json do loader (Forge/NeoForge/Fabric)
 │   │   ├── minecraftLauncher.js   #   Resolução de Java + spawn do Minecraft
 │   │   └── serverPingService.js   #   Ping TCP do protocolo MC
@@ -168,7 +169,7 @@ const CONFIG = {
 ```
 
 **Opções de hospedagem:**
-- **File-server self-hosted (recomendado):** veja `deploy/file-server/README.md` — Samba + watcher automático + Cloudflare Tunnel no Proxmox. Depois de configurado, atualizar mods vira só arrastar `.jar` numa pasta de rede (zero passos manuais de zip/manifest/upload).
+- **File-server self-hosted (recomendado):** veja `deploy/file-server/README.md` — painel web + Cloudflare Tunnel no Proxmox. Atualizar o modpack é subir o `.zip` exportado do ATLauncher no navegador, conferir a prévia e publicar no beta ou no estável (com rollback). O launcher baixa só os arquivos que mudaram.
 - **Dropbox:** Crie um link de compartilhamento e troque `?dl=0` por `?dl=1`
 - **GitHub Raw:** `https://raw.githubusercontent.com/usuario/repo/main/manifest.json`
 - **Servidor próprio:** Qualquer URL HTTP/HTTPS pública
@@ -199,7 +200,7 @@ Esse script só cuida do zip de mods — `loader`/`loaderVersion`/`host`/`port` 
 
 ### 🔄 Como atualizar mods
 
-**Opção recomendada (self-hosted no file-server):** veja `deploy/file-server/README.md`. Você arrasta a pasta do modpack (mods + `instance.json` exportado do ATLauncher) pra um drive de rede, e o watcher zipa os mods, importa a versão/loader e a lista completa de mods do `instance.json`, e publica tudo sozinho.
+**Opção recomendada (self-hosted no file-server):** veja `deploy/file-server/README.md`. Você sobe o `.zip` do pack (mods + `instance.json` exportado do ATLauncher + config/shaders) no painel `/admin/`, vê o que muda (mods adicionados/removidos/atualizados, loader, tamanho do download) e publica. Versão/loader e a lista de mods vêm do `instance.json`; o `manifest.json` é gerado pelo servidor.
 
 **Manual (Dropbox/GitHub):**
 1. Atualize os `.jar` na sua pasta de mods, compacte num novo `mods.zip`, suba no Dropbox
@@ -234,7 +235,11 @@ Esse script só cuida do zip de mods — `loader`/`loaderVersion`/`host`/`port` 
       "modsListMd5": "hash_md5_da_lista",
       "extrasVersion": "1.0.0",
       "extrasZipUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/extras.zip",
-      "extrasZipMd5": "hash_md5_do_extras_zip"
+      "extrasZipMd5": "hash_md5_do_extras_zip",
+      "releaseId": "20261219-153000",
+      "filesIndexUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/releases/20261219-153000/files.json",
+      "filesIndexSha1": "sha1_do_files_json",
+      "objectsBaseUrl": "https://SUA_URL/objects"
     }
   },
 
@@ -255,6 +260,7 @@ Esse script só cuida do zip de mods — `loader`/`loaderVersion`/`host`/`port` 
 - `modsListUrl` aponta pra um JSON com nome, versão, autor, ícone e descrição de cada mod (usado na aba Mods do launcher) — gerado a partir do `launcher.mods` do `instance.json`.
 - `extrasVersion`/`extrasZipUrl`/`extrasZipMd5`: config/shaderpacks/resourcepacks/options.txt/etc — qualquer coisa que o admin solte na pasta do perfil no file-server além de `mods/` e `instance.json`. Também preenchido sozinho pelo watcher (zip `extras.zip`); sincronizado como *overlay* (nunca apaga saves/logs do player, só sobrescreve o que veio no zip). Omitido se o perfil não tiver nenhum extra.
 - `host`/`port`: endereço do servidor Minecraft, mostrado no card do launcher com ping ao vivo.
+- `releaseId`/`filesIndexUrl`/`filesIndexSha1`/`objectsBaseUrl`: formato novo (file-server com painel). Quando presentes, o launcher ≥ 1.2.0 usa o índice por arquivo e ignora os zips; sem eles, cai no sync por zip. Há também `manifest-beta.json` (canal beta, escolhido nas configurações do launcher).
 
 **Tags de notícia disponíveis:** `update`, `maintenance`, `event`, `info`
 
