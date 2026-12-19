@@ -8,6 +8,9 @@ export DEBIAN_FRONTEND=noninteractive
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UMU_ROOT=/srv/umucraft
 SAMBA_USER="${SAMBA_USER:-${SUDO_USER:-$(whoami)}}"
+# Samba + watcher (pasta de rede) sao opcionais: o jeito principal de publicar
+# agora e o upload pelo painel /admin/. WITH_SAMBA=0 pula os dois.
+WITH_SAMBA="${WITH_SAMBA:-1}"
 PUBLIC_BASE_URL_DEFAULT="https://umucraft-updates.codato.dev"
 
 if [[ $EUID -ne 0 ]]; then
@@ -27,15 +30,22 @@ if ! id "$SAMBA_USER" &>/dev/null; then
   useradd -m -s /bin/bash "$SAMBA_USER"
 fi
 
-echo ">> Instalando pacotes (samba, nginx, python3-venv, apache2-utils, curl, smbclient)..."
+echo ">> Instalando pacotes..."
 apt-get update
-apt-get install -y samba nginx python3-venv python3-pip apache2-utils curl smbclient
+apt-get install -y nginx python3-venv python3-pip apache2-utils curl git
+if [[ "$WITH_SAMBA" == "1" ]]; then
+  apt-get install -y samba smbclient
+fi
+
+mkdir -p /etc/umucraft
+printf 'SAMBA_USER=%s\nWITH_SAMBA=%s\n' "$SAMBA_USER" "$WITH_SAMBA" > /etc/umucraft/install.env
 
 echo ">> Criando estrutura de diretorios em $UMU_ROOT..."
 mkdir -p "$UMU_ROOT/staging/profiles"
 mkdir -p "$UMU_ROOT/www/profiles"
 mkdir -p "$UMU_ROOT/www/maps"
 mkdir -p "$UMU_ROOT/www/launcher"
+mkdir -p "$UMU_ROOT/www/objects" "$UMU_ROOT/state" "$UMU_ROOT/uploads" "$UMU_ROOT/drafts"
 
 if [[ -f "$SCRIPT_DIR/../../manifest.json" && ! -f "$UMU_ROOT/www/manifest.json" ]]; then
   cp "$SCRIPT_DIR/../../manifest.json" "$UMU_ROOT/www/manifest.json"
@@ -49,8 +59,11 @@ python3 -m venv "$UMU_ROOT/venv"
 "$UMU_ROOT/venv/bin/pip" install --quiet --upgrade pip watchdog flask waitress
 chown -R "$SAMBA_USER":"$SAMBA_USER" "$UMU_ROOT/venv"
 
-cp "$SCRIPT_DIR/watcher.py" "$UMU_ROOT/watcher.py"
-chown "$SAMBA_USER":"$SAMBA_USER" "$UMU_ROOT/watcher.py"
+for f in publisher.py watcher.py; do
+  cp "$SCRIPT_DIR/$f" "$UMU_ROOT/$f"
+  chown "$SAMBA_USER":"$SAMBA_USER" "$UMU_ROOT/$f"
+done
+install -m 0755 "$SCRIPT_DIR/update-server.sh" /usr/local/sbin/umucraft-update
 
 cp "$SCRIPT_DIR/pull-launcher-release.py" "$UMU_ROOT/pull-launcher-release.py"
 chown "$SAMBA_USER":"$SAMBA_USER" "$UMU_ROOT/pull-launcher-release.py"
@@ -59,7 +72,6 @@ mkdir -p "$UMU_ROOT/admin"
 cp "$SCRIPT_DIR/admin/app.py" "$UMU_ROOT/admin/app.py"
 chown -R "$SAMBA_USER":"$SAMBA_USER" "$UMU_ROOT/admin"
 
-mkdir -p /etc/umucraft
 if [[ ! -f /etc/umucraft/watcher.env ]]; then
   sed "s|UMU_PUBLIC_BASE_URL=.*|UMU_PUBLIC_BASE_URL=$PUBLIC_BASE_URL_DEFAULT|" \
     "$SCRIPT_DIR/config.env.example" > /etc/umucraft/watcher.env
@@ -88,6 +100,7 @@ nginx -t
 systemctl restart nginx
 systemctl enable nginx
 
+if [[ "$WITH_SAMBA" == "1" ]]; then
 echo ">> Configurando Samba (shares + tweaks Windows/VPN)..."
 sed "s/SAMBA_USER_PLACEHOLDER/$SAMBA_USER/g" "$SCRIPT_DIR/smb-umucraft.conf" > /etc/samba/smb-umucraft.conf
 if ! grep -q "include = /etc/samba/smb-umucraft.conf" /etc/samba/smb.conf; then
@@ -145,12 +158,17 @@ PY
 
 systemctl restart smbd nmbd 2>/dev/null || systemctl restart smbd
 systemctl enable smbd
+fi
 
-echo ">> Instalando servico systemd do watcher..."
 sed "s#{{UMU_ROOT}}#$UMU_ROOT#g; s#{{SAMBA_USER}}#$SAMBA_USER#g" \
   "$SCRIPT_DIR/umucraft-watcher.service" > /etc/systemd/system/umucraft-watcher.service
 systemctl daemon-reload
-systemctl enable --now umucraft-watcher
+if [[ "$WITH_SAMBA" == "1" ]]; then
+  echo ">> Instalando servico systemd do watcher (pasta Samba)..."
+  systemctl enable --now umucraft-watcher
+else
+  systemctl disable --now umucraft-watcher 2>/dev/null || true
+fi
 
 echo ">> Instalando timer do puller de releases do launcher..."
 sed "s#{{UMU_ROOT}}#$UMU_ROOT#g; s#{{SAMBA_USER}}#$SAMBA_USER#g" \
@@ -167,7 +185,7 @@ systemctl enable --now umucraft-admin
 
 echo ""
 echo ">> Checagens rapidas:"
-for svc in nginx smbd umucraft-watcher umucraft-admin umucraft-launcher-pull.timer; do
+for svc in nginx umucraft-admin umucraft-launcher-pull.timer smbd umucraft-watcher; do
   printf "   %-32s %s\n" "$svc" "$(systemctl is-active "$svc" 2>/dev/null || echo unknown)"
 done
 if curl -fsS -o /dev/null -w "   nginx /launcher/latest.yml     HTTP %{http_code}\n" \
@@ -183,15 +201,15 @@ echo " Instalacao base concluida!"
 echo "======================================================"
 echo ""
 echo "Passos manuais restantes:"
-echo "  1. Defina a senha Samba do usuario '$SAMBA_USER':"
-echo "       sudo smbpasswd -a $SAMBA_USER"
-echo "  2. Configure o Cloudflare Tunnel (veja README.md nesta pasta)."
-echo "  3. Confira /etc/umucraft/watcher.env (default: $PUBLIC_BASE_URL_DEFAULT) e:"
-echo "       sudo systemctl restart umucraft-watcher"
-echo "  4. Crie a senha do painel admin (fica em /admin/ atras do nginx):"
+echo "  1. Crie a senha do painel admin (fica em /admin/ atras do nginx):"
 echo "       sudo htpasswd -c /etc/nginx/.htpasswd-umucraft-admin admin"
 echo "       sudo nginx -t && sudo systemctl reload nginx"
-echo ""
-echo "Shares Samba: \\\\$(hostname)\\modpacks  e  \\\\$(hostname)\\umucraft-public"
-echo "Na VPN, prefira IP: \\\\IP\\modpacks (NetBIOS nao atravessa bem)."
+echo "  2. Configure o Cloudflare Tunnel + Access + Cache Rule (README.md nesta pasta)."
+echo "  3. Confira /etc/umucraft/watcher.env (default: $PUBLIC_BASE_URL_DEFAULT) e:"
+echo "       sudo systemctl restart umucraft-admin"
+echo "  4. Atualizacoes futuras do codigo do servidor: sudo umucraft-update"
+if [[ "$WITH_SAMBA" == "1" ]]; then
+echo "  5. (Opcional, fluxo antigo) senha Samba do usuario '$SAMBA_USER':"
+echo "       sudo smbpasswd -a $SAMBA_USER"
+fi
 echo ""
