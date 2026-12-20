@@ -116,6 +116,12 @@ de ociosidade (60s sem byte novo), keep-alive, `User-Agent`, verificação de
 `sha1`/`md5` antes de promover o arquivo, e tradução do erro técnico para
 uma mensagem acionável ao jogador via `describeNetworkError`.
 
+O `net` do Electron vem com o cache HTTP do Chromium ligado, e `netClient`
+desliga (`cache: 'no-store'`). Resposta sem `Cache-Control` ganha frescor
+heurístico (~10% da idade do `Last-Modified`), e isso já fez o launcher
+1.2.0 ler por dias um `manifest.json` velho direto do disco, sem nem fazer
+a requisição, enquanto `curl` e o navegador viam o novo.
+
 Duas regras que valem a pena não esquecer:
 
 - **Nunca gravar direto no caminho final.** Todo o código de instalação
