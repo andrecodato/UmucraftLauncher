@@ -75,11 +75,10 @@ cat <<MSG
 ======================================================
  1. Senha do painel:
       htpasswd /etc/nginx/.htpasswd-umucraft-admin admin
- 2. Tunnel: crie no painel Zero Trust e rode o comando que ele mostra:
-      cloudflared service install <TOKEN>
-    Public hostname -> http://localhost:80
- 3. Cloudflare Access no /admin e Cache Rule pros /objects/.
- 4. Abra https://umucraft-updates.codato.dev/admin/ e crie o primeiro perfil.
+ 2. Cloudflare Tunnel pela linha de comando (reaproveitar o antigo ou
+    criar com cloudflared tunnel login/create/route dns).
+ 3. Cache Rule pros /objects/ no Cloudflare.
+ 4. Abra http://<IP>/admin/ e crie o primeiro perfil.
 
  Atualizar o codigo depois: umucraft-update
 MSG
