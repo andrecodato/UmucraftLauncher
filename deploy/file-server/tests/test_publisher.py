@@ -54,7 +54,6 @@ class PublisherTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        os.environ["UMU_STAGING_DIR"] = str(self.tmp / "root" / "staging" / "profiles")
         os.environ.pop("UMU_KEEP_RELEASES", None)
         self.paths = pub.Paths(root=self.tmp / "root", public_base_url="https://cdn.test")
         pub.init(self.paths)
@@ -94,19 +93,7 @@ class TestReleases(PublisherTestCase):
             obj = self.paths.object_path(f["sha1"])
             self.assertTrue(obj.exists())
             self.assertEqual(oct(obj.stat().st_mode & 0o777), "0o644")  # nginx precisa ler
-
-        # Zips legados continuam saindo, com md5 batendo.
-        mods_zip = self.paths.release_dir("Main", meta["id"]) / m["modsZipUrl"].rsplit("/", 1)[1]
-        self.assertEqual(hashlib.md5(mods_zip.read_bytes()).hexdigest(), m["modsZipMd5"])
-        with zipfile.ZipFile(mods_zip) as zf:
-            self.assertEqual(sorted(zf.namelist()), ["create-0.5.jar", "jei-19.0.jar"])
-        self.assertIn("extrasZipUrl", m)
-
-    def test_same_content_is_not_republished(self):
-        tree = self.pack("p1", {"a.jar": b"a"})
-        self.assertIsNotNone(pub.publish_tree(self.paths, "Main", tree, channel="stable"))
-        self.assertIsNone(pub.publish_tree(self.paths, "Main", tree, channel="stable"))
-        self.assertEqual(len(pub.list_releases(self.paths, "Main")), 1)
+        self.assertEqual(list(self.paths.release_dir("Main", meta["id"]).glob("*.zip")), [])
 
     def test_only_new_files_become_new_objects(self):
         pub.publish_tree(self.paths, "Main", self.pack("p1", {"a.jar": b"a", "b.jar": b"b"}), channel="stable")
@@ -173,50 +160,7 @@ class TestGC(PublisherTestCase):
         self.assertFalse(self.paths.release_dir("Main", r2["id"]).exists())
         self.assertFalse(self.paths.object_path(hashlib.sha1(b"r2").hexdigest()).exists())
         self.assertTrue(self.paths.object_path(hashlib.sha1(b"only-in-r1").hexdigest()).exists())
-        # r3 não está em canal nenhum: zip legado some, índice fica.
-        r3dir = self.paths.release_dir("Main", r3["id"])
-        self.assertEqual(list(r3dir.glob("*.zip")), [])
-        self.assertTrue((r3dir / "files.json").exists())
-
-    def test_reactivating_release_rebuilds_legacy_zips(self):
-        r1 = pub.publish_tree(self.paths, "Main", self.pack("p1", {"a.jar": b"a"}), channel="stable")
-        pub.publish_tree(self.paths, "Main", self.pack("p2", {"a.jar": b"b"}), channel="stable")
-        self.assertEqual(list(self.paths.release_dir("Main", r1["id"]).glob("*.zip")), [])
-        with pub.publish_lock(self.paths):
-            pub.activate(self.paths, "Main", r1["id"], "stable")
-        m = self.manifest()["profiles"]["Main"]
-        zip_path = self.paths.release_dir("Main", r1["id"]) / m["modsZipUrl"].rsplit("/", 1)[1]
-        self.assertTrue(zip_path.exists())
-        self.assertEqual(hashlib.md5(zip_path.read_bytes()).hexdigest(), m["modsZipMd5"])
-
-
-class TestMigration(unittest.TestCase):
-    def test_legacy_manifest_is_imported_untouched(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "www").mkdir()
-            legacy = {
-                "serverName": "Umu", "news": [{"title": "n"}],
-                "profiles": {"Old": {
-                    "host": "h", "port": 1, "modsVersion": "abc", "modsZipMd5": "abc",
-                    "modsZipUrl": "https://x/profiles/Old/mods.zip?v=abc", "loader": "neoforge",
-                    "minecraftVersion": "1.21.1", "modsListUrl": "https://x/profiles/Old/mods-list.json",
-                }},
-            }
-            (root / "www" / "manifest.json").write_text(json.dumps(legacy))
-            paths = pub.Paths(root=root, public_base_url="https://x")
-            pub.init(paths)
-            m = json.loads(paths.manifest("stable").read_text())
-            old = m["profiles"]["Old"]
-            for k, v in legacy["profiles"]["Old"].items():
-                self.assertEqual(old[k], v, k)
-            self.assertTrue(old["releaseId"].startswith("legacy-"))
-            self.assertNotIn("filesIndexUrl", old)
-            self.assertEqual(m["news"], legacy["news"])
-            # init de novo não reimporta nem duplica.
-            pub.init(paths)
-            self.assertEqual(len(pub.list_releases(paths, "Old")), 1)
-
+        self.assertTrue((self.paths.release_dir("Main", r3["id"]) / "files.json").exists())
 
 class TestDrafts(PublisherTestCase):
     def test_upload_zip_with_wrapper_preview_and_publish(self):
@@ -249,6 +193,13 @@ class TestDrafts(PublisherTestCase):
         self.assertIsNone(pub.load_draft(self.paths, "Main", draft["id"]))
         self.assertEqual(pub.load_release(self.paths, "Main", meta["id"])["notes"], "Create 0.6")
 
+    def test_identical_pack_is_flagged_in_preview(self):
+        src = self.pack("p1", {"a.jar": b"a"}, {"config/x.toml": b"x"})
+        pub.publish_tree(self.paths, "Main", src, channel="stable")
+        draft = pub.create_draft(self.paths, "Main", zip_dir(src, self.tmp / "same.zip", wrapper="W/"))
+        self.assertTrue(draft["sameAs"]["stable"])
+        self.assertEqual(draft["diff"]["stable"]["downloadBytes"], 0)
+
     def test_zip_slip_is_ignored(self):
         z = self.tmp / "evil.zip"
         with zipfile.ZipFile(z, "w") as zf:
@@ -266,31 +217,6 @@ class TestDrafts(PublisherTestCase):
         bad.write_bytes(b"not a zip")
         with self.assertRaises(pub.PublishError):
             pub.create_draft(self.paths, "Main", bad)
-
-
-class TestStaging(PublisherTestCase):
-    def test_watcher_baseline_does_not_override_panel_release(self):
-        staging = self.paths.staging / "Main"
-        make_pack(staging, {"old.jar": b"old"})
-        # perfil novo: publica direto
-        self.assertIsNotNone(pub.publish_staging(self.paths, "Main"))
-        # painel publica outra coisa
-        panel = pub.publish_tree(self.paths, "Main", self.pack("p", {"new.jar": b"new"}), channel="stable")
-        # watcher reinicia e revê a pasta (inalterada): não pode sobrescrever
-        self.assertIsNone(pub.publish_staging(self.paths, "Main"))
-        self.assertEqual(self.manifest()["profiles"]["Main"]["releaseId"], panel["id"])
-        # mudança real na pasta publica
-        (staging / "mods" / "old2.jar").write_bytes(b"x")
-        self.assertIsNotNone(pub.publish_staging(self.paths, "Main"))
-
-    def test_staging_pack_zip_is_unpacked_and_not_shipped(self):
-        staging = self.paths.staging / "Main"
-        staging.mkdir(parents=True)
-        src = self.pack("src", {"a.jar": b"a"}, {"config/c.toml": b"c"})
-        zip_dir(src, staging / "modpack.zip")
-        meta = pub.publish_staging(self.paths, "Main")
-        files = {f["path"] for f in pub.load_files_index(self.paths, "Main", meta["id"])["files"]}
-        self.assertEqual(files, {"mods/a.jar", "config/c.toml"})
 
 
 if __name__ == "__main__":

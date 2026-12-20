@@ -85,7 +85,6 @@ src/
 │   ├── services/                  # Lógica de negócio pura
 │   │   ├── profileService.js      #   Criação do perfil padrão + download do client MC
 │   │   ├── manifestService.js     #   Fetch do manifest remoto
-│   │   ├── modSyncService.js      #   Sincronização de mods (download zip + verificação MD5 + extração)
 │   │   ├── fileSyncService.js     #   Sync incremental por arquivo (files.json + objects por sha1)
 │   │   ├── versionInstaller.js    #   Client vanilla + import do version.json do loader (Forge/NeoForge/Fabric)
 │   │   ├── minecraftLauncher.js   #   Resolução de Java + spawn do Minecraft
@@ -128,7 +127,7 @@ src/
 │   │   ├── newsPage.js            #   Noticias — posts do manifest.news
 │   │   ├── tipsPage.js            #   Dicas — grid por categoria
 │   │   ├── discordPage.js         #   Discord — botão de convite
-│   │   └── settingsPage.js        #   Config — RAM, diretório, Java
+│   │   └── settingsPage.js        #   Config — RAM, diretório, canal (estável/beta), Java
 │   └── styles/                    # CSS modular
 │       ├── variables.css           #   Custom properties (cores, fontes, dimensões)
 │       ├── base.css                #   Reset, scrollbar, empty state, status dot
@@ -149,94 +148,51 @@ src/
     └── icon.png / icon.ico / large_icon.png / server-icon.png / banner_1.jpg
 ```
 
-### ⚙️ Setup para admins do servidor
+### ⚙️ Servidor de atualizações
 
-#### 1. Instalar dependências
+Os modpacks são publicados pelo file-server self-hosted (Proxmox LXC +
+Cloudflare Tunnel): você sobe o `.zip` exportado do ATLauncher no painel
+`/admin/`, confere a prévia (mods adicionados/removidos/atualizados, loader,
+tamanho do download) e publica no canal **beta** ou **estável**, com
+rollback. Instalação, Cloudflare e operação: [`deploy/file-server/README.md`](deploy/file-server/README.md).
 
-```bash
-npm install
-```
-
-#### 2. Configurar a URL do manifesto
-
-Edite `src/main/utils/paths.js`, objeto `CONFIG`:
+O launcher só precisa saber onde está o manifest (`src/main/utils/paths.js`):
 
 ```js
 const CONFIG = {
-  MANIFEST_URL: 'https://SUA_URL/manifest.json',
+  MANIFEST_URL: 'https://umucraft-updates.codato.dev/manifest.json',
   DEFAULT_PROFILE: 'Default',
 };
 ```
 
-**Opções de hospedagem:**
-- **File-server self-hosted (recomendado):** veja `deploy/file-server/README.md` — painel web + Cloudflare Tunnel no Proxmox. Atualizar o modpack é subir o `.zip` exportado do ATLauncher no navegador, conferir a prévia e publicar no beta ou no estável (com rollback). O launcher baixa só os arquivos que mudaram.
-- **Dropbox:** Crie um link de compartilhamento e troque `?dl=0` por `?dl=1`
-- **GitHub Raw:** `https://raw.githubusercontent.com/usuario/repo/main/manifest.json`
-- **Servidor próprio:** Qualquer URL HTTP/HTTPS pública
-
-#### 3. Configurar servidores
-
-Cada servidor é uma entrada em `profiles` no `manifest.json`. Adicione `host`/`port` por perfil (veja a estrutura completa abaixo).
-
-#### 4. Criar o pacote de mods (.zip)
-
-1. Coloque todos os `.jar` de mods numa pasta
-2. Compacte tudo num `.zip` (ex: `mods.zip`)
-3. Suba o `mods.zip` no **Dropbox** e pegue o link compartilhável (troque `?dl=0` por `?dl=1`)
-
-#### 5. Gerar o manifest.json
-
-```bash
-node scripts/generate-manifest.js ./mods.zip "https://www.dropbox.com/scl/fi/XXX/mods.zip?rlkey=YYY&dl=1"
-```
-
-Isso gera o `manifest.json` com a versão, link do Dropbox e MD5 do zip. Pra especificar versão e perfil:
-
-```bash
-node scripts/generate-manifest.js ./mods.zip "URL_DROPBOX" ./manifest.json "Default" "1.0.1"
-```
-
-Esse script só cuida do zip de mods — `loader`/`loaderVersion`/`host`/`port` você edita direto no `manifest.json` (ou deixa o watcher do file-server preencher `loader`/`loaderVersion`, veja `deploy/file-server/README.md`).
-
-### 🔄 Como atualizar mods
-
-**Opção recomendada (self-hosted no file-server):** veja `deploy/file-server/README.md`. Você sobe o `.zip` do pack (mods + `instance.json` exportado do ATLauncher + config/shaders) no painel `/admin/`, vê o que muda (mods adicionados/removidos/atualizados, loader, tamanho do download) e publica. Versão/loader e a lista de mods vêm do `instance.json`; o `manifest.json` é gerado pelo servidor.
-
-**Manual (Dropbox/GitHub):**
-1. Atualize os `.jar` na sua pasta de mods, compacte num novo `mods.zip`, suba no Dropbox
-2. Rode o script com uma versão nova:
-   ```bash
-   node scripts/generate-manifest.js ./mods.zip "URL_DROPBOX" ./manifest.json "Default" "1.0.1"
-   ```
-3. Faça push do `manifest.json` atualizado
+O canal beta (escolhido nas configurações do launcher) lê
+`manifest-beta.json` no mesmo lugar.
 
 ### 🏗️ Estrutura do manifest.json
+
+Gerado pelo servidor — não é editado à mão. Notícias, nome, tags e
+host/porta são editados no painel.
 
 ```json
 {
   "serverName": "Meu Servidor",
   "description": "Descrição que aparece no launcher",
   "tags": ["NeoForge 1.21.1", "Survival"],
+  "channel": "stable",
 
   "profiles": {
     "Nome do Perfil": {
+      "host": "mc.meuserver.com",
+      "port": 25565,
+      "releaseId": "20261219-153000",
       "minecraftVersion": "1.21.1",
       "loader": "neoforge",
       "loaderVersion": "21.1.233",
       "javaMajor": 21,
-      "host": "mc.meuserver.com",
-      "port": 25565,
-      "versionJsonUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/version.json",
-      "versionJsonMd5": "hash_md5_do_version_json",
-      "modsVersion": "1.0.0",
-      "modsZipUrl": "https://www.dropbox.com/scl/fi/.../mods.zip?rlkey=...&dl=1",
-      "modsZipMd5": "hash_md5_do_zip",
-      "modsListUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/mods-list.json",
-      "modsListMd5": "hash_md5_da_lista",
-      "extrasVersion": "1.0.0",
-      "extrasZipUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/extras.zip",
-      "extrasZipMd5": "hash_md5_do_extras_zip",
-      "releaseId": "20261219-153000",
+      "versionJsonUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/releases/20261219-153000/version.json",
+      "versionJsonMd5": "md5_do_version_json",
+      "modsListUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/releases/20261219-153000/mods-list.json",
+      "modsListMd5": "md5_da_lista",
       "filesIndexUrl": "https://SUA_URL/profiles/Nome%20do%20Perfil/releases/20261219-153000/files.json",
       "filesIndexSha1": "sha1_do_files_json",
       "objectsBaseUrl": "https://SUA_URL/objects"
@@ -244,25 +200,19 @@ Esse script só cuida do zip de mods — `loader`/`loaderVersion`/`host`/`port` 
   },
 
   "news": [
-    {
-      "title": "Título da notícia",
-      "date": "2024-03-10",
-      "tag": "update",
-      "pinned": true,
-      "body": "Texto da notícia"
-    }
+    { "title": "Título", "date": "2026-12-19", "tag": "update", "pinned": true, "body": "Texto" }
   ]
 }
 ```
 
-- `loader`: `"vanilla"`, `"forge"`, `"neoforge"` ou `"fabric"`. Para vanilla, omita `loaderVersion`/`versionJsonUrl`/`versionJsonMd5`.
-- `loader`, `loaderVersion`, `javaMajor`, `versionJsonUrl`, `versionJsonMd5`, `modsListUrl` e `modsListMd5` são preenchidos automaticamente pelo watcher do file-server a partir de um `instance.json` do ATLauncher (veja `deploy/file-server/README.md`) — só `host`/`port` são configurados à mão.
-- `modsListUrl` aponta pra um JSON com nome, versão, autor, ícone e descrição de cada mod (usado na aba Mods do launcher) — gerado a partir do `launcher.mods` do `instance.json`.
-- `extrasVersion`/`extrasZipUrl`/`extrasZipMd5`: config/shaderpacks/resourcepacks/options.txt/etc — qualquer coisa que o admin solte na pasta do perfil no file-server além de `mods/` e `instance.json`. Também preenchido sozinho pelo watcher (zip `extras.zip`); sincronizado como *overlay* (nunca apaga saves/logs do player, só sobrescreve o que veio no zip). Omitido se o perfil não tiver nenhum extra.
-- `host`/`port`: endereço do servidor Minecraft, mostrado no card do launcher com ping ao vivo.
-- `releaseId`/`filesIndexUrl`/`filesIndexSha1`/`objectsBaseUrl`: formato novo (file-server com painel). Quando presentes, o launcher ≥ 1.2.0 usa o índice por arquivo e ignora os zips; sem eles, cai no sync por zip. Há também `manifest-beta.json` (canal beta, escolhido nas configurações do launcher).
+- `files.json` lista cada arquivo da release (`path`, `sha1`, `size`, `kind`: `mod` ou `extra`); o conteúdo fica em `objectsBaseUrl/<sha1[:2]>/<sha1>`. O launcher baixa só o que mudou.
+- `mod` = `mods/*.jar` (a pasta `mods/` é do servidor: o que não está no índice é removido). `extra` = `config/`, shaders, `options.txt`... (só sobrescritos quando o servidor muda aquele arquivo; edições do player ficam).
+- `loader`: `"vanilla"`, `"forge"`, `"neoforge"` ou `"fabric"`; vem do `instance.json` do ATLauncher.
+- `modsListUrl`: nome, versão, autor, ícone e descrição de cada mod (aba Mods).
+- `host`/`port`: endereço do servidor Minecraft, mostrado no card com ping ao vivo.
+- `channel`: `"beta"` num perfil indica que o beta tem release própria.
 
-**Tags de notícia disponíveis:** `update`, `maintenance`, `event`, `info`
+**Tags de notícia:** `update`, `maintenance`, `event`, `info`
 
 ### 🔄 Auto-update do launcher
 
@@ -320,6 +270,6 @@ Instalações antigas (`~/.UmuCraft`, antes da v1.0.1) são migradas automaticam
 - **IPC Bridge**: `preload.js` expõe `window.launcher.*` com métodos seguros via `contextBridge`
 - **Estilos**: CSS modular importado no `index.html`
 
-Detalhes de infra do servidor (file-server Proxmox, Samba, nginx, Cloudflare Tunnel, painel admin, releases automatizadas) ficam em `deploy/file-server/README.md`. Práticas de git/versionamento/release ficam em `CLAUDE.md`.
+Detalhes de infra do servidor (file-server Proxmox, nginx, Cloudflare Tunnel, painel admin, releases automatizadas) ficam em `deploy/file-server/README.md`. Práticas de git/versionamento/release ficam em `CLAUDE.md`.
 
 </details>

@@ -8,7 +8,7 @@
 param(
     [string]$RemoteHost = "root@192.168.201.26",
     [string]$RemoteDir = "/srv/umucraft/www/launcher",
-    [string]$RemoteOwner = "andrecodato"
+    [string]$RemoteOwner = "umucraft"
 )
 
 $ErrorActionPreference = "Stop"

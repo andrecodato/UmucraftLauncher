@@ -45,7 +45,6 @@ class TestAdmin(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         os.environ["UMU_ROOT"] = self._tmp.name
-        os.environ["UMU_STAGING_DIR"] = str(Path(self._tmp.name) / "staging" / "profiles")
         os.environ["UMU_PUBLIC_BASE_URL"] = "https://cdn.test"
         import publisher
         importlib.reload(publisher)

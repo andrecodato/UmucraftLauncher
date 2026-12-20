@@ -102,14 +102,11 @@ export function updateVersionBadges() {
   $('java-badge').textContent = 'Java ' + javaVer;
 
   const modsBadge = $('mods-badge');
-  // releaseId (formato novo, ex: 20261219-153000) é legível; o modsVersion
-  // antigo é um md5 e só serve pra diferenciar versões.
   const beta = prof.channel === 'beta' ? ' beta' : '';
-  if (prof.releaseId && !prof.releaseId.startsWith('legacy-')) {
+  if (prof.releaseId) {
+    // releaseId = AAAAMMDD-HHMMSS da publicação.
     const date = prof.releaseId.slice(0, 8).replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2/$1');
     modsBadge.textContent = `Mods${beta} de ${date}`;
-  } else if (prof.modsVersion) {
-    modsBadge.textContent = `Mods${beta} v` + prof.modsVersion.slice(0, 7);
   } else {
     modsBadge.textContent = 'Sem mods';
   }

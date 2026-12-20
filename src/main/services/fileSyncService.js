@@ -8,21 +8,19 @@ const crypto = require('crypto');
  *
  * O file-server publica cada release como um índice `files.json`
  * (`{path, sha1, size, kind}` de cada arquivo) e guarda cada arquivo uma vez
- * só em `objects/<sha1[:2]>/<sha1>`. Isso troca o modelo antigo — apagar
- * `mods/` e baixar o `mods.zip` inteiro (centenas de MB) a cada mudança —
- * por baixar só o que mudou de fato.
+ * só em `objects/<sha1[:2]>/<sha1>`. O launcher baixa só o que falta: trocar
+ * um mod num pack de 600MB custa o tamanho daquele mod.
  *
  * Regras, e por quê:
  *
  *  - **mods/ é do servidor.** Todo arquivo em `mods/` que não está no índice
- *    sai (o sync por zip já fazia isso, limpando a pasta inteira). Jar com
+ *    sai (jar velho, mod solto à mão). Jar com
  *    tamanho certo e sha1 conhecido do último sync é confiado sem rehash:
  *    hashear 600MB a cada JOGAR seria lento à toa.
  *  - **Extras (config/, options.txt, shaders...) respeitam o jogador.** Um
  *    extra só é sobrescrito quando o *servidor* mudou aquele arquivo desde
  *    o último sync (ou quando ele não existe). Se o player trocou um keybind
- *    no options.txt, isso fica — mesmo comportamento do sync por zip, que só
- *    reaplicava os extras quando `extrasVersion` mudava.
+ *    no options.txt, isso fica.
  *  - **Nada toca a instância até tudo estar baixado.** Os objetos vão pra
  *    `.umu-staging/` dentro da instância (mesmo volume → rename atômico) e
  *    só depois são movidos pro lugar. Queda de rede no meio = instância
@@ -111,7 +109,7 @@ function validateIndex(index, instanceDir) {
  * Decide o que baixar e o que apagar. Puro o bastante pra testar: só lê o
  * disco (stat/hash), não escreve nada.
  */
-async function planSync({ files, instanceDir, prevState, legacyExtrasCurrent }) {
+async function planSync({ files, instanceDir, prevState }) {
   const prev = (prevState && prevState.files) || {};
   const toDownload = [];
   const unchanged = [];
@@ -124,8 +122,8 @@ async function planSync({ files, instanceDir, prevState, legacyExtrasCurrent }) 
     if (f.kind === 'mod') {
       if (st && st.size === f.size) {
         if (p && p.sha1 === f.sha1) ok = true;
-        // Sem registro (primeiro sync neste formato, vindo do zip): hasheia
-        // uma vez só; o registro gravado no fim evita repetir.
+        // Sem registro (instância nova ou estado apagado): hasheia uma vez
+        // só; o registro gravado no fim evita repetir.
         else if (!p) ok = (await hashFileSha1(f.abs)) === f.sha1;
       }
     } else if (st) {
@@ -133,9 +131,6 @@ async function planSync({ files, instanceDir, prevState, legacyExtrasCurrent }) 
         // Servidor não mudou esse extra desde o último sync: fica como o
         // jogador deixou, mesmo que ele tenha editado.
         ok = p.sha1 === f.sha1;
-      } else if (legacyExtrasCurrent) {
-        // Instância veio do sync por zip, já na mesma versão de extras.
-        ok = true;
       } else {
         ok = st.size === f.size && (await hashFileSha1(f.abs)) === f.sha1;
       }
@@ -223,12 +218,7 @@ async function syncFiles(profileManifest, instanceDir, deps = {}) {
     });
     const files = validateIndex(readJson(indexPath, null), instanceDir);
 
-    const extrasVersionFile = path.join(instanceDir, '.extras-version');
-    const legacyExtrasCurrent = !prevState && !!profileManifest.extrasVersion
-      && fs.existsSync(extrasVersionFile)
-      && fs.readFileSync(extrasVersionFile, 'utf8').trim() === profileManifest.extrasVersion;
-
-    const plan = await planSync({ files, instanceDir, prevState, legacyExtrasCurrent });
+    const plan = await planSync({ files, instanceDir, prevState });
 
     // Mesmo conteúdo em dois caminhos = um download só.
     const bySha = new Map();
@@ -294,11 +284,6 @@ async function syncFiles(profileManifest, instanceDir, deps = {}) {
     fs.writeFileSync(`${statePath}.tmp`, JSON.stringify(state));
     fs.renameSync(`${statePath}.tmp`, statePath);
 
-    // Mantém os marcadores do sync por zip coerentes: se o launcher for
-    // rebaixado (ou a release voltar pro formato antigo), ele não rebaixa tudo.
-    if (profileManifest.modsVersion) fs.writeFileSync(path.join(instanceDir, '.mods-version'), profileManifest.modsVersion);
-    if (profileManifest.extrasVersion) fs.writeFileSync(extrasVersionFile, profileManifest.extrasVersion);
-
     const mods = files.filter((f) => f.kind === 'mod').length;
     log(`Sync concluído: ${mods} mod(s), ${files.length - mods} extra(s); ${plan.toDownload.length} baixado(s), `
       + `${plan.toDelete.length} removido(s).`);
@@ -330,9 +315,4 @@ function quickCheck(state, instanceDir) {
   return true;
 }
 
-/** O sync por zip chama isto: o registro por arquivo deixa de valer. */
-function forgetFileState(instanceDir) {
-  try { fs.unlinkSync(path.join(instanceDir, STATE_FILE)); } catch { /* não existia */ }
-}
-
-module.exports = { syncFiles, planSync, validateIndex, forgetFileState, objectUrl, STATE_FILE };
+module.exports = { syncFiles, planSync, validateIndex, objectUrl, STATE_FILE };

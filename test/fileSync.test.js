@@ -131,19 +131,16 @@ test('saves e arquivos fora do índice nunca são tocados', async () => {
   assert.equal(read(dir, 'servers.dat'), 'meu');
 });
 
-test('migração do sync por zip: mods iguais não são baixados de novo', async () => {
+test('instância sem registro (estado apagado): reaproveita o que bate pelo hash', async () => {
   const srv = fakeServer();
   const dir = tmpInstance();
   fs.mkdirSync(path.join(dir, 'mods'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'mods/a.jar'), 'A');
   fs.writeFileSync(path.join(dir, 'mods/b.jar'), 'velho');
-  fs.writeFileSync(path.join(dir, 'options.txt'), 'do player');
-  fs.writeFileSync(path.join(dir, '.extras-version'), 'ev1');
-  const r = { ...srv.release({ 'mods/a.jar': 'A', 'mods/b.jar': 'novo', 'options.txt': 'do pack' }), extrasVersion: 'ev1' };
-  await syncFiles(r, dir, srv.deps);
+  fs.writeFileSync(path.join(dir, 'options.txt'), 'do pack');
+  await syncFiles(srv.release({ 'mods/a.jar': 'A', 'mods/b.jar': 'novo', 'options.txt': 'do pack' }), dir, srv.deps);
   assert.equal(objectRequests(srv), 1, 'só b.jar');
   assert.equal(read(dir, 'mods/b.jar'), 'novo');
-  assert.equal(read(dir, 'options.txt'), 'do player', 'extras já estavam na versão: respeita');
 });
 
 test('falha de rede no meio não mexe na instância', async () => {

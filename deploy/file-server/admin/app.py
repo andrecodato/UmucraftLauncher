@@ -52,8 +52,7 @@ app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024  # um pedaço de upload, com folga
 
-MONITORED_SERVICES = ["umucraft-admin", "umucraft-watcher", "umucraft-launcher-pull.timer",
-                      "nginx", "cloudflared", "smbd"]
+MONITORED_SERVICES = ["umucraft-admin", "umucraft-launcher-pull.timer", "nginx", "cloudflared"]
 UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 UPLOAD_MAX_AGE_S = 2 * 24 * 3600
 NEWS_TAGS = ["", "update", "maintenance", "event", "info"]
@@ -256,13 +255,13 @@ def profile_page(name):
     summary = profile_summary(name, channels)
     releases = pub.list_releases(PATHS, name)
     tree_files = []
-    if summary["stable"] and not summary["stable"].get("legacy"):
+    if summary["stable"]:
         idx = pub.load_files_index(PATHS, name, summary["stable"]["id"])
         tree_files = idx["files"] if idx else []
     return render_template(
         "profile.html", p=summary, releases=releases,
         drafts=pub.list_drafts(PATHS, name),
-        tree=build_tree(tree_files), has_staging=(PATHS.staging / name).is_dir(),
+        tree=build_tree(tree_files),
     )
 
 
@@ -443,21 +442,6 @@ def release_notes(name, rid):
     return jsonify({"ok": True})
 
 
-@app.post("/api/p/<name>/publish-staging")
-def publish_staging(name):
-    name = profile_or_404(name)
-    body = request.get_json(force=True, silent=True) or {}
-    channel = _channel(body)
-
-    def run():
-        meta = pub.publish_staging(PATHS, name, channel=channel, force=True)
-        return {"redirect": f"p/{name}", "release": meta["id"] if meta else None,
-                "message": None if meta else "A pasta Samba é idêntica ao que já está publicado."}
-
-    job = JOBS.submit("publish", f"Publicando pasta Samba de {name}", run)
-    return jsonify({"ok": True, "job": job["id"]})
-
-
 @app.post("/api/gc")
 def run_gc():
     with pub.publish_lock(PATHS):
@@ -578,7 +562,7 @@ def site_save():
 
 @app.get("/logs/<unit>")
 def logs(unit):
-    units = {"watcher": "umucraft-watcher", "pull": "umucraft-launcher-pull", "admin": "umucraft-admin"}
+    units = {"admin": "umucraft-admin", "pull": "umucraft-launcher-pull", "cloudflared": "cloudflared"}
     if unit not in units:
         abort(404)
     return jsonify({"log": tail_journal(units[unit], 60)})
@@ -744,8 +728,7 @@ DASHBOARD = r"""{% extends "base.html" %}
         <span class="badge stable">estável</span> <span class="mono">{{ p.stable.id }}</span>
         <div class="muted" style="font-size:12px">
           {{ p.stable.fields.minecraftVersion or '?' }} · {{ p.stable.fields.loader or '?' }} {{ p.stable.fields.loaderVersion or '' }}
-          {% if p.stable.stats.mods is not none %} · {{ p.stable.stats.mods }} mods · {{ p.stable.stats.bytes|size }}{% endif %}
-          {% if p.stable.legacy %} · <span class="badge warn">formato antigo</span>{% endif %}
+          · {{ p.stable.stats.mods }} mods · {{ p.stable.stats.bytes|size }}
         </div>
         {% if p.stable.notes %}<div style="font-size:12px;margin-top:4px">{{ p.stable.notes }}</div>{% endif %}
       </div>
@@ -781,7 +764,7 @@ DASHBOARD = r"""{% extends "base.html" %}
 <div class="card row" style="justify-content:space-between">
   <div class="kv">
     <div>Objetos (arquivos dos packs)</div><div>{{ disk.objects|size }}</div>
-    <div>Releases (índices + zips legados)</div><div>{{ disk.profiles|size }}</div>
+    <div>Releases (índices)</div><div>{{ disk.profiles|size }}</div>
     <div>Livre</div><div>{{ disk.free|size }}</div>
   </div>
   <button class="secondary" onclick="act(this, async () => { const r = await api('api/gc', {}); toast('Limpeza feita: ' + r.freed + ' liberados.'); setTimeout(() => location.reload(), 1200); })">Limpar releases antigas</button>
@@ -789,7 +772,7 @@ DASHBOARD = r"""{% extends "base.html" %}
 
 <h2>Logs</h2>
 <div class="row" style="margin-bottom:8px">
-  <select id="log-unit" onchange="refreshLog()"><option value="watcher">watcher (Samba)</option><option value="admin">painel</option><option value="pull">release do launcher</option></select>
+  <select id="log-unit" onchange="refreshLog()"><option value="admin">painel</option><option value="pull">release do launcher</option><option value="cloudflared">cloudflared</option></select>
   <span class="muted" style="font-size:12px">atualiza a cada 5s, mais recente em cima</span>
 </div>
 <pre id="log">carregando...</pre>
@@ -849,8 +832,7 @@ PROFILE = r"""{% extends "base.html" %}
     <td><span class="mono">{{ r.id }}</span><div class="muted" style="font-size:11px">{{ r.createdAt|dt }} · {{ r.source }}</div></td>
     <td style="font-size:12px">
       {{ r.fields.minecraftVersion or '?' }} · {{ r.fields.loader or '?' }} {{ r.fields.loaderVersion or '' }}<br>
-      {% if r.legacy %}<span class="badge warn">formato antigo (zip)</span>
-      {% else %}{{ r.stats.mods }} mods · {{ r.stats.extras }} extras · {{ r.stats.bytes|size }}{% endif %}
+      {{ r.stats.mods }} mods · {{ r.stats.extras }} extras · {{ r.stats.bytes|size }}
     </td>
     <td style="font-size:12px;max-width:280px">{{ r.notes }}
       <div><a href="#" onclick="editNotes('{{ r.id }}', {{ r.notes|tojson|forceescape }}); return false" style="font-size:11px">editar</a></div></td>
@@ -887,16 +869,6 @@ PROFILE = r"""{% extends "base.html" %}
 
 <h2>Outros</h2>
 <div class="card">
-  {% if has_staging %}
-  <div class="row" style="justify-content:space-between">
-    <div>Publicar o conteúdo atual da pasta Samba (<span class="mono">modpacks\{{ p.name }}</span>).</div>
-    <div class="row">
-      <button class="small beta" onclick="act(this, () => publishStaging('beta'))">No beta</button>
-      <button class="small secondary" onclick="act(this, () => publishStaging('stable'), 'Publicar a pasta Samba no ESTÁVEL?')">No estável</button>
-    </div>
-  </div>
-  <hr style="border-color:var(--border);border-style:solid none none;margin:14px 0">
-  {% endif %}
   <div class="row" style="justify-content:space-between">
     <div>Remover o perfil do launcher (as releases ficam no disco até a limpeza).</div>
     <button class="small danger" onclick="act(this, async () => {
@@ -921,12 +893,6 @@ async function editNotes(id, current) {
   if (n === null) return;
   await api(P + '/release/' + id + '/notes', { notes: n }).catch(e => toast(e.message, true));
   location.reload();
-}
-async function publishStaging(channel) {
-  const { job } = await api(P + '/publish-staging', { channel });
-  toast('Publicando a pasta Samba...');
-  const r = await waitJob(job);
-  if (r.message) toast(r.message); else location.reload();
 }
 
 let currentUpload = null;
@@ -1014,7 +980,6 @@ DRAFT = r"""{% extends "base.html" %}
       <div>Download por player</div><div><b>{{ ds.downloadBytes|size }}</b>{% if not ds.base %} (primeira release){% endif %}</div>
       <div>Extras (config, shaders...)</div><div>+{{ ds.extrasAdded }} · ~{{ ds.extrasChanged }} · −{{ ds.extrasRemoved }}</div>
     </div>
-    {% if ds.base and not ds.baseComparable %}<div class="muted" style="font-size:12px;margin-top:8px">A release atual é do formato antigo e não tem lista de arquivos; o diff de mods pode estar incompleto.</div>{% endif %}
   </div>
   <div class="card">
     <div style="font-weight:600;color:var(--accent)">+ {{ ds.added|length }} adicionados</div>

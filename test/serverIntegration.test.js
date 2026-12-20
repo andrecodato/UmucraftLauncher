@@ -53,7 +53,7 @@ paths = pub.Paths(root=${JSON.stringify(root)}, public_base_url=${JSON.stringify
 pub.init(paths)
 pub.publish_tree(paths, ${JSON.stringify(profile)}, Path(${JSON.stringify(tree)}), channel="stable")
 `;
-  const r = spawnSync(PY, ['-c', script], { encoding: 'utf8', env: { ...process.env, UMU_STAGING_DIR: path.join(root, 'staging') } });
+  const r = spawnSync(PY, ['-c', script], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(fs.readFileSync(path.join(root, 'www', 'manifest.json'), 'utf8'));
 }
@@ -80,10 +80,6 @@ test('launcher sincroniza o que o publisher publica', { skip: !hasPython && 'pyt
     assert.ok(fs.readFileSync(path.join(dir, 'mods/big.jar')).equals(big));
     assert.equal(fs.readFileSync(path.join(dir, 'config/c.toml'), 'utf8'), 'c=1');
     assert.ok(!fs.existsSync(path.join(dir, 'instance.json')), 'instance.json não vai pro player');
-
-    // Zip legado da mesma release continua válido pros launchers antigos.
-    const zipName = p1.modsZipUrl.split('/').pop();
-    assert.ok(fs.existsSync(path.join(www, 'profiles', 'Main Pack', 'releases', p1.releaseId, zipName)));
 
     m = publish(root, base, 'Main Pack', {
       'mods/a.jar': 'A2', 'mods/big.jar': big, 'config/c.toml': 'c=1', 'instance.json': instance,

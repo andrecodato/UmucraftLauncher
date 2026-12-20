@@ -1,13 +1,11 @@
 # Umucraft Launcher — File Server (Proxmox LXC)
 
-Servidor de atualizações do launcher. Hoje roda no **LXC CT `umucraft-updater`**
-(`192.168.201.26`), exposto em `https://umucraft-updates.codato.dev` pelo
-Cloudflare Tunnel.
+Servidor de atualizações do launcher, exposto em
+`https://umucraft-updates.codato.dev` pelo Cloudflare Tunnel.
 
 **Dia a dia:** exporte o pack no ATLauncher como `.zip`, abra
-`https://umucraft-updates.codato.dev/admin/`, arraste o zip no perfil, confira
-a prévia e clique em **Publicar no beta** ou **Publicar no estável**. Sem
-VPN, sem Samba e sem editar JSON.
+`https://umucraft-updates.codato.dev/admin/`, arraste o zip no perfil,
+confira a prévia e clique em **Publicar no beta** ou **Publicar no estável**.
 
 ---
 
@@ -18,8 +16,8 @@ VPN, sem Samba e sem editar JSON.
                                       │  extrai, hasheia, mostra o diff
                                       ▼
                                 publisher.py ──▶ www/objects/ab/abcdef…     (cada arquivo 1x, por sha1)
-                                      │          www/profiles/<P>/releases/<id>/files.json, version.json, …
-                                      │          state/site.json + channels.json
+                                      │          www/profiles/<P>/releases/<id>/files.json, version.json, mods-list.json
+                                      │          state/site.json + state/channels.json
                                       ▼
                      www/manifest.json (estável) + www/manifest-beta.json (beta)
                                       │
@@ -33,193 +31,176 @@ VPN, sem Samba e sem editar JSON.
   configurações do launcher). Perfil sem release beta própria serve o
   estável no beta também. **Promover** leva a release beta pro estável sem
   reenviar nada.
-- **Download incremental.** O launcher ≥ 1.2.0 lê o `files.json` da release
-  e baixa só os objetos que ainda não tem. Trocar 1 mod num pack de 600MB
-  custa o tamanho daquele mod. Launchers antigos continuam funcionando: cada
-  release também gera `mods-<md5>.zip`/`extras-<md5>.zip` (desligável com
-  `UMU_LEGACY_ZIPS=0` quando todo mundo tiver atualizado).
-- **O manifest é gerado.** `manifest.json` é saída de `state/site.json`
-  (notícias, nome, tags, host/porta) + `state/channels.json` (release de
-  cada canal). Edite pelo painel; editar o `manifest.json` na mão é
-  sobrescrito na próxima publicação.
-- **Limpeza.** Mantém as últimas `UMU_KEEP_RELEASES` (10) por perfil mais
-  qualquer uma que esteja num canal. Zip legado de release fora de canal é
-  apagado (é remontado dos objects se ela voltar a ser ativada). Objects sem
-  referência são apagados. Roda a cada publicação e pelo botão no painel.
-
-Arquivos:
+- **Download incremental.** O launcher lê o `files.json` da release e baixa
+  só os objects que ainda não tem. Trocar 1 mod num pack de 600MB custa o
+  tamanho daquele mod.
+- **O manifest é gerado** a partir de `state/site.json` (notícias, nome,
+  tags, host/porta, editados no painel) e `state/channels.json` (release de
+  cada canal). Nunca edite o `manifest.json` à mão.
+- **Limpeza.** Mantém as últimas `UMU_KEEP_RELEASES` (10) por perfil, mais
+  qualquer uma que esteja num canal, e apaga os objects que nenhuma release
+  restante usa. Roda a cada publicação e pelo botão no painel.
 
 | Arquivo | O quê |
 |---|---|
-| `publisher.py` | Núcleo: releases, objects, canais, diff, GC, migração do formato antigo |
+| `publisher.py` | Núcleo: releases, objects, canais, diff, GC |
 | `admin/app.py` | Painel web (upload, prévia, releases, notícias, logs) |
-| `watcher.py` | **Opcional/legado:** publica a pasta Samba quando ela muda |
-| `pull-launcher-release.py` | Baixa o `.exe` novo do launcher das GitHub Releases (timer 5 min) |
-| `update-server.sh` | Instalado como `umucraft-update`: atualiza o código do servidor via git |
+| `pull-launcher-release.py` | Baixa o `.exe` novo do launcher das GitHub Releases (timer de 5 min) |
+| `update-server.sh` | Instalado como `umucraft-update`: atualiza o código via git |
+| `install.sh` | Instala tudo num container Debian vazio |
 | `tests/` | Testes do publisher e do painel |
 
 ---
 
-## Instalação nova
+## Instalação (container novo)
+
+### 1. Criar o LXC no Proxmox
+
+Pela UI (Create CT) ou no host:
 
 ```bash
-ssh root@192.168.201.26
+pveam update && pveam available | grep debian-13
+pveam download local debian-13-standard_<versão>_amd64.tar.zst
+pct create 210 local:vztmpl/debian-13-standard_<versão>_amd64.tar.zst \
+  --hostname umucraft-updates --unprivileged 1 \
+  --cores 2 --memory 2048 --swap 512 --rootfs local-lvm:32 \
+  --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 1 --start 1
+```
+
+Ajuste id, storage e rede pro seu ambiente. Disco: cada versão nova de um
+pack ocupa só os arquivos que mudaram, então 32GB sobra pra vários packs
+grandes com histórico.
+
+### 2. Instalar
+
+```bash
+pct enter 210
+apt-get update && apt-get install -y git
 git clone https://github.com/andrecodato/UmucraftLauncher.git /opt/umucraft-src
 cd /opt/umucraft-src/deploy/file-server
-SAMBA_USER=andrecodato WITH_SAMBA=0 ./install.sh
+./install.sh
 ```
 
-`SAMBA_USER` é só o usuário dono dos arquivos/serviços (nome histórico).
-`WITH_SAMBA=0` pula Samba e watcher; omita pra manter o fluxo antigo de
-pasta de rede funcionando em paralelo.
+Instala nginx, Python (venv com flask/waitress), cloudflared, cria o usuário
+de serviço `umucraft`, `/srv/umucraft`, os serviços `umucraft-admin` e
+`umucraft-launcher-pull.timer` e o comando `umucraft-update`. Pode rodar de
+novo sem medo.
 
-Depois:
-
-1. **Senha do painel** (camada extra mesmo com o Access abaixo):
-   ```bash
-   htpasswd -c /etc/nginx/.htpasswd-umucraft-admin admin
-   nginx -t && systemctl reload nginx
-   ```
-2. **Cloudflare Tunnel**, **Access** e **Cache Rule** (seções abaixo).
-
-## Atualizar o servidor (já instalado)
+### 3. Senha do painel
 
 ```bash
-ssh root@192.168.201.26
-umucraft-update          # ou: umucraft-update nome-da-branch
+htpasswd /etc/nginx/.htpasswd-umucraft-admin admin
 ```
 
-Faz checkout do repo, **roda os testes do publisher antes** (se falharem,
-nada é trocado), copia os scripts, atualiza nginx/systemd e reinicia os
-serviços. O commit no ar aparece no rodapé de Serviços do painel.
+Já dá pra usar pela rede local: `http://<IP-do-container>/admin/`.
 
-Primeira vez num servidor que tinha a versão antiga (sem `umucraft-update`):
+### 4. Cloudflare Tunnel
+
+Zero Trust → Networks → Tunnels → **Create a tunnel** (Cloudflared). Copie
+o comando com o token e rode no container:
 
 ```bash
-ssh root@192.168.201.26
-git clone https://github.com/andrecodato/UmucraftLauncher.git /opt/umucraft-src
-cd /opt/umucraft-src/deploy/file-server
-SAMBA_USER=andrecodato ./install.sh   # idempotente; mantém Samba como estava
+cloudflared service install <TOKEN>
 ```
 
-Na primeira subida, o `publisher` importa o `manifest.json` existente:
-notícias e host/porta vão pro `state/site.json`, e o que estava publicado
-vira uma release `legacy-…` (formato antigo, zip). **Nada muda pros players
-até a primeira publicação nova.**
+Em **Public Hostname**: `umucraft-updates.codato.dev` → `HTTP` →
+`localhost:80`.
 
----
+Se o hostname ainda aponta pro container antigo, remova esse public
+hostname do túnel antigo (ou apague o túnel) e desligue o container antigo
+antes, senão o Cloudflare recusa o mesmo hostname em dois túneis.
 
-## Cloudflare
-
-### Tunnel
-
-```bash
-cloudflared tunnel login
-cloudflared tunnel create umucraft-updates
-cloudflared tunnel route dns umucraft-updates umucraft-updates.codato.dev
-```
-
-Copie credentials + cert para `/etc/cloudflared/`, use
-`cloudflared-config.yml.example` como base de `/etc/cloudflared/config.yml`:
-
-```bash
-cloudflared --config /etc/cloudflared/config.yml service install
-systemctl enable --now cloudflared
-```
-
-Se migrou de outro host (ex. o Raspberry antigo), **pare** o `cloudflared`
-lá antes — dois conectores no mesmo túnel brigam.
-
-### Access (login no painel)
+### 5. Cloudflare Access (login no painel)
 
 Zero Trust → Access → Applications → **Add an application** → Self-hosted:
 
 - Domain: `umucraft-updates.codato.dev`, path `admin`
 - Policy: Allow → Emails → seu e-mail (login com Google ou código por e-mail)
 
-Gratuito até 50 usuários. O painel fica atrás de login do Cloudflare antes
-mesmo de chegar no servidor; o basic auth do nginx continua como segunda
-camada. **Não** proteja o resto do host — o launcher precisa de
-`/manifest.json`, `/objects/` e `/profiles/` públicos.
+O painel passa a pedir login do Cloudflare antes de chegar no servidor; o
+basic auth do nginx continua como segunda camada. **Não** proteja o resto do
+host: o launcher precisa de `/manifest.json`, `/objects/`, `/profiles/` e
+`/launcher/` públicos.
 
-### Cache Rule (importante pra banda do servidor)
+### 6. Cache Rule (importante pra banda de casa)
 
 Os objects não têm extensão (`/objects/ab/abcdef…`) e o Cloudflare, por
-padrão, só guarda na borda arquivos com extensão conhecida. Sem esta regra
-todo download de player bate no servidor de casa.
+padrão, só guarda na borda arquivos com extensão conhecida. Sem esta regra,
+todo download de player sai da sua internet.
 
 Caching → Cache Rules → **Create rule**:
 
 - When: `Hostname equals umucraft-updates.codato.dev` **and**
   (`URI Path starts with /objects/` **or** `URI Path contains /releases/`)
-- Then: **Eligible for cache**, Edge TTL: **Use cache-control header if
-  present** (o nginx manda `max-age=1 ano, immutable`)
+- Then: **Eligible for cache**, Edge TTL: usar o `Cache-Control` da origem
+  (o nginx manda `max-age` de 1 ano com `immutable`)
 
 É seguro guardar pra sempre: o conteúdo de um caminho desses nunca muda
 (o nome é o hash, ou a pasta é de uma release imutável). Os manifests vão
 com `Cache-Control: no-cache`.
 
-### Limite de upload
+### 7. Backup
+
+No host Proxmox: Datacenter → Backup → **Add** → CT do updater, modo
+Snapshot, diário, retenção 7. Tudo que importa está em `/srv/umucraft`.
+
+---
+
+## Ordem pra trocar do servidor antigo
+
+Os launchers instalados (1.1.x) só entendem o formato antigo, mas se
+atualizam sozinhos no boot, antes de ler o manifest. Então:
+
+1. Merge na `main` e tag `v1.2.0` → o GitHub Actions publica a release.
+2. Container novo instalado (passos 1–3). O `umucraft-launcher-pull` baixa
+   a v1.2.0 pra `www/launcher/` em até 5 min (confira em
+   `http://<IP>/launcher/latest.yml`).
+3. Pelo painel na rede local: crie o perfil (mesmo nome de antes, pra
+   instância dos players continuar a mesma), host/porta, notícias, suba o
+   pack e publique no **estável**.
+4. Passe o hostname pro túnel novo (passo 4) e desligue o container antigo.
+5. Access e Cache Rule (passos 5 e 6).
+
+Player abre o launcher → atualiza pra 1.2.0 → lê o manifest novo → baixa
+só o que não bate com a instância dele (os mods que já tem e batem pelo
+hash não são baixados de novo).
+
+---
+
+## Operação
+
+```bash
+umucraft-update                  # atualiza o código (branch main), rodando os testes antes
+umucraft-update minha-branch     # testar uma branch antes do merge
+journalctl -u umucraft-admin -f
+journalctl -u umucraft-launcher-pull -f
+journalctl -u cloudflared -f
+systemctl start umucraft-launcher-pull   # checar release do launcher agora
+```
+
+Os logs também aparecem no painel (Visão geral → Logs), junto com o commit
+em produção.
+
+Configuração em `/etc/umucraft/umucraft.env` (URL pública, quantas releases
+manter); depois de mudar: `systemctl restart umucraft-admin`.
+
+### Upload
 
 O Cloudflare (plano free) corta requisição acima de **100MB**. O painel
 manda o zip em pedaços de 32MB e retoma de onde parou se a conexão cair,
 então pack de qualquer tamanho funciona.
 
----
+### Release do launcher (.exe)
 
-## Backup (Proxmox)
+Bump `version` + tag `vX.Y.Z` → GitHub Actions publica a release →
+`umucraft-launcher-pull` baixa para `www/launcher/`. Fallback manual pra
+hotfix: `npm run publish-launcher -- -RemoteHost root@<IP>`.
 
-Tudo que importa está no container (`/srv/umucraft`: `state/`, `www/`).
-No host Proxmox: Datacenter → Backup → **Add**: selecione o CT
-`umucraft-updater`, modo **Snapshot**, diário, retenção de 7. Os objects
-são deduplicados por hash, então o backup cresce pouco por release.
-
-Restaurar só o estado (ex: apagou um perfil sem querer): os releases
-continuam em disco até o GC; recrie o perfil com o mesmo nome no painel e
-ative a release desejada.
-
----
-
-## Fluxo antigo: pasta Samba (opcional)
-
-Continua funcionando se instalado com `WITH_SAMBA=1` (padrão do
-`install.sh`): arrastar o pack em `\\192.168.201.26\modpacks\<Perfil>\`
-(pasta solta ou `modpack.zip` na raiz). O `watcher.py` agora publica pelo
-mesmo `publisher` — vira release, aparece no painel, dá rollback.
-
-- Canal: `UMU_WATCHER_CHANNEL` em `/etc/umucraft/watcher.env` (`stable`
-  por padrão, como antes; `beta` é mais seguro).
-- O watcher só publica quando a pasta **muda**. Reiniciar o serviço não
-  republica uma pasta velha por cima de uma release feita no painel.
-- Painel → perfil → "Publicar o conteúdo atual da pasta Samba" força.
-- Desligar de vez: `systemctl disable --now umucraft-watcher smbd`.
-
-Pela VPN use o IP (`\\192.168.201.26\modpacks`), NetBIOS não atravessa.
-Credencial presa no Windows: `cmdkey /delete:192.168.201.26` e
-`net use * /delete /y`.
-
----
-
-## Logs / troubleshooting
-
-```bash
-journalctl -u umucraft-admin -f
-journalctl -u umucraft-watcher -f
-journalctl -u umucraft-launcher-pull -f
-journalctl -u cloudflared -f
-systemctl start umucraft-launcher-pull   # forçar checagem de release do launcher
-```
-
-Os mesmos logs aparecem no painel (Visão geral → Logs).
-
-Testes do servidor (no container ou no PC, da raiz do repo):
+### Testes
 
 ```bash
 /srv/umucraft/venv/bin/python3 -m unittest discover -s deploy/file-server/tests -v
 ```
 
-## Release do launcher (.exe)
-
-Independe do resto: bump `version` + tag `vX.Y.Z` → GitHub Actions publica a
-release → `umucraft-launcher-pull` (timer de 5 min) baixa para
-`www/launcher/`. Fallback manual: `npm run publish-launcher`.
+No PC: `npm run test:server` (publisher) e `npm test` (launcher +
+integração com o publisher).
