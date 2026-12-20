@@ -11,8 +11,8 @@
 - notícias, nome/descrição/tags e host/porta dos servidores, sem editar JSON;
 - estado dos serviços, logs, limpeza de releases antigas.
 
-Escuta só em 127.0.0.1; o nginx põe na frente em /admin/ (basic auth e/ou
-Cloudflare Access — veja deploy/file-server/README.md).
+Escuta só em 127.0.0.1; o nginx põe na frente em /admin/ com basic auth
+(veja deploy/file-server/README.md).
 
 Proteção de CSRF: toda rota que muda algo exige o header X-Umu-Admin, que
 um formulário de outro site não consegue mandar sem preflight de CORS.

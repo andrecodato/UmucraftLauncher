@@ -88,7 +88,11 @@ novo sem medo.
 
 ### 3. Senha do painel
 
+O painel fica protegido pelo basic auth do nginx. Pelo túnel o acesso é
+sempre HTTPS, então uma senha longa e aleatória basta:
+
 ```bash
+openssl rand -base64 24          # gera uma senha; guarde no gerenciador de senhas
 htpasswd /etc/nginx/.htpasswd-umucraft-admin admin
 ```
 
@@ -96,33 +100,69 @@ Já dá pra usar pela rede local: `http://<IP-do-container>/admin/`.
 
 ### 4. Cloudflare Tunnel
 
-Zero Trust → Networks → Tunnels → **Create a tunnel** (Cloudflared). Copie
-o comando com o token e rode no container:
+Tudo pela linha de comando: não passa pelo painel Zero Trust nem pede
+cartão.
+
+**Reaproveitando o túnel que já existe** (`umucraft-updates`, do servidor
+antigo): copie a pasta `/etc/cloudflared/` do container antigo (o
+`config.yml`, o `<TUNNEL_ID>.json` de credenciais e o `cert.pem`) pro novo.
+O DNS já aponta pro túnel, então não muda nada no Cloudflare:
 
 ```bash
-cloudflared service install <TOKEN>
+# no container antigo
+systemctl disable --now cloudflared
+# copie /etc/cloudflared/ pro container novo (scp, pct pull/push, ...), e no novo:
+cloudflared --config /etc/cloudflared/config.yml service install
+systemctl enable --now cloudflared
 ```
 
-Em **Public Hostname**: `umucraft-updates.codato.dev` → `HTTP` →
-`localhost:80`.
+Não deixe os dois rodando ao mesmo tempo: dois conectores no mesmo túnel
+dividem o tráfego entre o servidor velho e o novo.
 
-Se o hostname ainda aponta pro container antigo, remova esse public
-hostname do túnel antigo (ou apague o túnel) e desligue o container antigo
-antes, senão o Cloudflare recusa o mesmo hostname em dois túneis.
+**Criando um túnel do zero:**
 
-### 5. Cloudflare Access (login no painel)
+```bash
+cloudflared tunnel login                       # abre um link pra autorizar o domínio
+cloudflared tunnel create umucraft-updates
+mkdir -p /etc/cloudflared
+# copia as credenciais com nome fixo, sem precisar digitar o ID do túnel
+TUNNEL_ID=$(cloudflared tunnel list -n umucraft-updates -o json \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')
+cp ~/.cloudflared/"$TUNNEL_ID".json /etc/cloudflared/umucraft-updates.json
+cp ~/.cloudflared/cert.pem /etc/cloudflared/
+cat > /etc/cloudflared/config.yml <<'YML'
+tunnel: umucraft-updates
+credentials-file: /etc/cloudflared/umucraft-updates.json
+ingress:
+  - hostname: umucraft-updates.codato.dev
+    service: http://localhost:80
+  - service: http_status:404
+YML
+cloudflared --config /etc/cloudflared/config.yml service install
+systemctl enable --now cloudflared
+```
 
-Zero Trust → Access → Applications → **Add an application** → Self-hosted:
+Se o `service install` disser que o serviço já existe (sobra de uma
+tentativa anterior, por exemplo com token), confira antes com
+`systemctl cat cloudflared` que você está no container **novo**, e então
+`cloudflared service uninstall` e rode o `service install` de novo.
 
-- Domain: `umucraft-updates.codato.dev`, path `admin`
-- Policy: Allow → Emails → seu e-mail (login com Google ou código por e-mail)
+Com o túnel rodando, o domínio ainda aponta pro servidor antigo. Só vire o
+DNS depois de publicar o modpack no painel novo (ver "Ordem pra trocar do servidor antigo"):
 
-O painel passa a pedir login do Cloudflare antes de chegar no servidor; o
-basic auth do nginx continua como segunda camada. **Não** proteja o resto do
-host: o launcher precisa de `/manifest.json`, `/objects/`, `/profiles/` e
-`/launcher/` públicos.
+```bash
+cloudflared tunnel route dns --overwrite-dns umucraft-updates umucraft-updates.codato.dev
+```
 
-### 6. Cache Rule (importante pra banda de casa)
+O `--overwrite-dns` substitui o registro que aponta pro túnel antigo; a
+troca vale na hora. Depois disso, desligue o `cloudflared` do container
+antigo.
+
+**Não** coloque senha no resto do host: o launcher precisa de
+`/manifest.json`, `/objects/`, `/profiles/` e `/launcher/` públicos. Só o
+`/admin/` é protegido.
+
+### 5. Cache Rule (importante pra banda de casa)
 
 Os objects não têm extensão (`/objects/ab/abcdef…`) e o Cloudflare, por
 padrão, só guarda na borda arquivos com extensão conhecida. Sem esta regra,
@@ -139,7 +179,7 @@ Caching → Cache Rules → **Create rule**:
 (o nome é o hash, ou a pasta é de uma release imutável). Os manifests vão
 com `Cache-Control: no-cache`.
 
-### 7. Backup
+### 6. Backup
 
 No host Proxmox: Datacenter → Backup → **Add** → CT do updater, modo
 Snapshot, diário, retenção 7. Tudo que importa está em `/srv/umucraft`.
@@ -158,8 +198,9 @@ atualizam sozinhos no boot, antes de ler o manifest. Então:
 3. Pelo painel na rede local: crie o perfil (mesmo nome de antes, pra
    instância dos players continuar a mesma), host/porta, notícias, suba o
    pack e publique no **estável**.
-4. Passe o hostname pro túnel novo (passo 4) e desligue o container antigo.
-5. Access e Cache Rule (passos 5 e 6).
+4. Vire o DNS pro túnel novo (`route dns --overwrite-dns`, passo 4) e
+   desligue o `cloudflared` do antigo.
+5. Cache Rule (passo 5).
 
 Player abre o launcher → atualiza pra 1.2.0 → lê o manifest novo → baixa
 só o que não bate com a instância dele (os mods que já tem e batem pelo
