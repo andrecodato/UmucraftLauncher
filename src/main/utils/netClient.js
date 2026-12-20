@@ -113,7 +113,14 @@ function openViaElectron(net, url, headers, connectTimeoutMs) {
     try {
       // `redirect: 'follow'` é o padrão do Electron e já respeita um limite
       // interno de redirects — não precisamos contar manualmente aqui.
-      req = net.request({ method: 'GET', url, redirect: 'follow' });
+      //
+      // `cache: 'no-store'`: o launcher nunca usa o cache HTTP do Chromium.
+      // Resposta sem Cache-Control (o servidor antigo mandava o manifest
+      // assim) ganha frescor heurístico de ~10% da idade do Last-Modified —
+      // um manifest de meses atrás ficava dias sendo servido do disco sem
+      // nem chegar na rede, e o player não via release nova. Os arquivos que
+      // importam o launcher já guarda sozinho (objects por hash, .part).
+      req = net.request({ method: 'GET', url, redirect: 'follow', cache: 'no-store' });
     } catch (err) {
       clearTimeout(timer);
       settled = true;
