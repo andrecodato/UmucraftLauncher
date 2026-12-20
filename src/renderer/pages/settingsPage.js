@@ -1,6 +1,7 @@
 import { $ } from '../helpers.js';
 import { appState } from '../store/state.js';
 import { collectConfig } from '../services/configService.js';
+import { loadManifest } from '../services/manifestClient.js';
 
 const JAVA_SOURCE_LABELS = {
   bundled: 'gerenciado pelo launcher',
@@ -13,8 +14,12 @@ export function setupSettingsPage() {
   setupRamSlider();
 
   $('save-settings-btn').addEventListener('click', async () => {
+    const previousChannel = appState.config.channel || 'stable';
     appState.config = collectConfig();
     await window.launcher.saveConfig(appState.config);
+    // Trocar de canal muda qual release cada perfil aponta: recarrega o
+    // manifest pra home/mods já mostrarem o que vai ser baixado no JOGAR.
+    if (appState.config.channel !== previousChannel) await loadManifest(false);
     $('save-settings-btn').textContent = 'Salvo!';
     setTimeout(() => $('save-settings-btn').textContent = 'Salvar configuracoes', 2000);
   });

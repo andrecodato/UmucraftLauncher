@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('launcher', {
   saveConfig: (config) => ipcRenderer.invoke('save-config', config),
 
   // Launcher actions
-  fetchManifest: () => ipcRenderer.invoke('fetch-manifest'),
+  fetchManifest: (opts) => ipcRenderer.invoke('fetch-manifest', opts),
   fetchModsList: (url, profileName) => ipcRenderer.invoke('fetch-mods-list', { url, profileName }),
   syncProfile: (opts) => ipcRenderer.invoke('sync-profile', opts),
   launchProfile: (opts) => ipcRenderer.invoke('launch-profile', opts),

@@ -54,7 +54,7 @@ def download(url: str, dest: Path) -> None:
                 f.write(chunk)
         # mkstemp() cria o arquivo 0600 (so o dono le); nginx (www-data)
         # precisa ler, entao libera antes do rename (mesmo bug que ja
-        # mordeu o mods.zip do watcher.py).
+        # mordeu o mods.zip do watcher antigo).
         os.chmod(tmp_path, 0o644)
         tmp_path.replace(dest)
     finally:

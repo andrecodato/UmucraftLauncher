@@ -2,7 +2,7 @@
 
 Guia rápido pra trabalhar neste repo. Visão geral do projeto, estrutura de
 pastas e `manifest.json` já estão documentados em `README.md` — não repetir
-aqui. Detalhes de infra do servidor (Samba, nginx, Cloudflare Tunnel)
+aqui. Detalhes de infra do servidor (painel, nginx, Cloudflare Tunnel)
 ficam em `deploy/file-server/README.md`.
 
 ## Comandos
@@ -14,9 +14,13 @@ npm run build             # instalador Windows (dist/)
 npm run build:linux       # AppImage
 npm run build:mac         # dmg
 npm run publish-launcher  # build + publica no file-server na hora (fallback manual, veja abaixo)
+npm test                  # node:test em test/ (sync do launcher + integração com o publisher Python)
+npm run test:server       # unittest do file-server (publisher; painel se tiver flask)
 ```
 
-Não há suíte de testes automatizada neste projeto ainda.
+`npm test` sobe o `publisher.py` de verdade e um servidor HTTP local para
+conferir que o que o servidor publica é o que o launcher entende — se mexer
+no formato de `files.json`/manifest de um lado, rode os dois.
 
 ## Workflow de git
 
@@ -60,9 +64,31 @@ Não usa GitHub raw nem Dropbox pro `.exe` — é self-hosted no file-server
 local e sobe via SSH na hora, pulando a fila do Actions/timer. Útil pra
 hotfix urgente.
 
-Mods (`mods.zip`) seguem um fluxo totalmente separado e **não** passam por
-git/GitHub Actions — é o `watcher.py` no file-server observando uma pasta
-de rede (Samba), veja `deploy/file-server/README.md`.
+Modpacks seguem um fluxo totalmente separado e **não** passam por
+git/GitHub Actions: upload do zip no painel `/admin/` do file-server →
+prévia → publicar no canal `beta` ou `stable` (releases imutáveis, rollback
+num clique). Detalhes em `deploy/file-server/README.md`.
+
+Código do próprio file-server: `umucraft-update` no container (git pull +
+testes + restart).
+
+## Modelo de publicação (file-server ↔ launcher)
+
+- `publisher.py` é o único lugar que escreve o que o player recebe; o painel
+  só chama ele. `manifest.json` é **gerado** a
+  partir de `state/site.json` + `state/channels.json` — nunca editar à mão.
+- Cada arquivo do pack vai uma vez para `www/objects/<sha1[:2]>/<sha1>`;
+  cada release tem `files.json` (`path`, `sha1`, `size`, `kind: mod|extra`).
+  O launcher (`fileSyncService.js`) baixa só o que falta. Campos no
+  manifest: `filesIndexUrl`, `filesIndexSha1`, `objectsBaseUrl`, `releaseId`.
+- Não existe mais sync por zip (`mods.zip`/`extras.zip`): o servidor foi
+  recriado do zero sem compatibilidade com o formato antigo. Launchers
+  < 1.2.0 só funcionam porque se atualizam no boot antes de ler o manifest.
+- Semântica do sync que não pode mudar sem pensar: `mods/` é do servidor
+  (qualquer coisa fora do índice sai); extras só são sobrescritos quando o
+  *servidor* mudou aquele arquivo desde o último sync (o player pode editar
+  `options.txt`); nada toca a instância até tudo estar baixado
+  (`.umu-staging/`, depois rename).
 
 ## Camada de rede
 
@@ -112,9 +138,8 @@ saturada é o caminho mais curto para `ECONNRESET`.
   gera um arquivo assim e faz `Path.replace()` pra publicá-lo em
   `www/`, o `nginx` (rodando como `www-data`) não consegue ler e devolve
   `403 Forbidden` — não `404`, o que engana na hora de debugar. Sempre
-  `os.chmod(tmp_path, 0o644)` antes do rename final. Já mordeu o
-  `watcher.py` (mods.zip) e foi corrigido preventivamente no
-  `pull-launcher-release.py` também.
+  `os.chmod(tmp_path, 0o644)` antes do rename final (`publisher.py` faz
+  isso em `_publish_tmp`; `pull-launcher-release.py` também).
 
 - **Assets de imagem brutos são pesados demais pra `src/assets/`.** Prints/
   renders (ex: banner 4K de referência do modpack) chegam na casa de
@@ -152,33 +177,16 @@ saturada é o caminho mais curto para `ECONNRESET`.
   usuário estiver usando o PC ao mesmo tempo. Avise antes de automatizar
   cliques, ou prefira só ler logs/screenshot sem interagir.
 
-- **`extras.zip`/`mods.zip` cacheados no Cloudflare com conteúdo velho.**
-  O `nginx` não manda `Cache-Control`, então o Cloudflare aplica o cache
-  padrão dele por extensão de arquivo (`.zip` entra nessa lista) mesmo sem
-  header nenhum — por padrão ~4h (`max-age=14400`) na borda. Quando o
-  `watcher.py` republica um zip novo no mesmo path, quem cai numa borda
-  com cache quente ainda recebe os bytes velhos, com hash que não bate
-  mais com o `manifest.json` → "MD5 inválido" no launcher. Fix: as URLs
-  de `modsZipUrl`/`extrasZipUrl` levam `?v=<md5>` (query string entra na
-  cache key do CF), então cada versão nova vira uma URL nova — cache miss
-  garantido, sem depender de header nenhum. Se isso voltar a acontecer
-  pra um perfil específico que ainda está com a URL antiga em cache (ex:
-  o conteúdo não mudou desde que o fix foi deployado), forçar: tocar o
-  mtime de qualquer arquivo dentro da pasta desse perfil (fora de `mods/`)
-  já basta pra gerar um hash novo, já que o `zipfile` embute o mtime de
-  cada entrada nos bytes do zip.
+- **Objects sem extensão não são cacheados pelo Cloudflare por padrão.**
+  O CF só guarda na borda extensões conhecidas; `/objects/ab/abcd…` não tem
+  nenhuma. Sem a Cache Rule descrita em `deploy/file-server/README.md`, todo
+  download de player bate no servidor de casa. O nginx já manda
+  `Cache-Control: immutable` — é seguro porque o conteúdo de um caminho de
+  object/release nunca muda.
 
-- **`watchdog`/inotify reemitindo "mudança" pra arquivo que não mudou.**
-  Uma cópia grande via Samba (300+ mods + shaderpacks/resourcepacks/config)
-  pode gerar mais eventos do que a fila do kernel aguenta
-  (`fs.inotify.max_queued_events`, padrão 16384) — o kernel derruba
-  eventos por overflow, e a lib `watchdog` reage refazendo uma varredura
-  completa da árvore e reemitindo evento sintético pra cada arquivo
-  existente, mesmo os que não mudaram. Sintoma: o log do watcher (visível
-  no `/admin/`) enche de "mudança detectada" pro pack inteiro, em rajadas
-  periódicas, mas o `mtime` real dos arquivos não mudou (confirmável com
-  `stat`). Não corrompe nada (o rebuild só publica se o md5 realmente
-  mudar), só desperdiça CPU/log. Fix: `deploy/file-server/sysctl-umucraft.conf`
-  sobe `max_queued_events`/`max_user_watches` — aplicado via
-  `/etc/sysctl.d/99-umucraft-inotify.conf` (`install.sh` já faz isso em
-  instalação nova).
+- **Nunca republicar conteúdo diferente na mesma URL.** No servidor antigo,
+  `mods.zip` era reescrito no mesmo caminho e a borda do Cloudflare (cache
+  padrão de ~4h pra `.zip`) continuava servindo os bytes velhos → "MD5
+  inválido" no launcher. É por isso que tudo que o launcher baixa mora em
+  caminho endereçado por hash ou por release imutável. Se precisar publicar
+  algo novo fora desse esquema, dê um caminho novo a cada versão.

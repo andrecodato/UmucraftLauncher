@@ -39,7 +39,7 @@ function createPackCard(name, prof) {
       <span class="badge">MC ${escapeHtml(prof.minecraftVersion || '?')}</span>
       ${loaderBadge}
     </div>
-    <div class="mods-pack-count">${prof.modsZipUrl ? 'Ver mods' : 'Sem mods'}</div>
+    <div class="mods-pack-count">${prof.filesIndexUrl ? 'Ver mods' : 'Sem mods'}</div>
   `;
 
   card.addEventListener('click', () => openPack(name, prof));
@@ -60,7 +60,7 @@ async function openPack(name, prof) {
   const grid = $('mods-detail-grid');
   grid.innerHTML = '<div class="empty-state">Carregando mods...</div>';
 
-  if (!prof.modsZipUrl) {
+  if (!prof.filesIndexUrl) {
     grid.innerHTML = '<div class="empty-state">Este modpack ainda não tem mods.</div>';
     return;
   }

@@ -4,9 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User={{SAMBA_USER}}
-Group={{SAMBA_USER}}
-EnvironmentFile=/etc/umucraft/watcher.env
+User={{UMU_USER}}
+Group={{UMU_USER}}
+EnvironmentFile=/etc/umucraft/umucraft.env
 WorkingDirectory={{UMU_ROOT}}/admin
 ExecStart={{UMU_ROOT}}/venv/bin/python3 {{UMU_ROOT}}/admin/app.py
 Restart=on-failure

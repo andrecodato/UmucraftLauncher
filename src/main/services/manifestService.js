@@ -1,18 +1,29 @@
 'use strict';
 const { httpGetJson } = require('../utils/http');
+const { log } = require('../utils/ipcSender');
 const { CONFIG } = require('../utils/paths');
 
 /**
- * Busca o `manifest.json` publicado pelo file-server.
+ * Busca o manifest publicado pelo file-server.
  *
- * Era um `https.get` próprio que resolvia `JSON.parse` do corpo sem olhar o
- * status HTTP: um 404 ou uma página de portal cativo virava "Unexpected
- * token '<'". Passou a usar a camada compartilhada, que checa status, segue
- * redirect com limite, tenta de novo em falha transitória e sai pela stack
- * de rede do Electron (repositório de certificados e proxy do sistema).
+ * Sai pela camada compartilhada (`netClient`): checa status, segue redirect,
+ * tenta de novo em falha transitória e usa a stack de rede do Electron
+ * (certificados e proxy do sistema).
+ *
+ * Canal `beta` lê `manifest-beta.json`, que o servidor gera com as releases
+ * em teste e cai no estável pra perfis sem beta. Se o servidor ainda não
+ * publica o beta (versão antiga do file-server), volta pro estável em vez
+ * de deixar o player sem jogar.
  */
-function fetchManifest() {
-  return httpGetJson(CONFIG.MANIFEST_URL);
+async function fetchManifest(channel = 'stable') {
+  if (channel !== 'beta') return httpGetJson(CONFIG.MANIFEST_URL);
+  try {
+    return await httpGetJson(CONFIG.MANIFEST_URL.replace(/manifest\.json$/, 'manifest-beta.json'), { attempts: 2 });
+  } catch (err) {
+    if (err.statusCode !== 404) throw err;
+    log('Servidor sem canal beta, usando o estável.');
+    return httpGetJson(CONFIG.MANIFEST_URL);
+  }
 }
 
 module.exports = { fetchManifest };
