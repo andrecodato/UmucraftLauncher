@@ -123,13 +123,16 @@ dividem o tráfego entre o servidor velho e o novo.
 
 ```bash
 cloudflared tunnel login                       # abre um link pra autorizar o domínio
-cloudflared tunnel create umucraft-updates      # mostra o TUNNEL_ID
-cloudflared tunnel route dns umucraft-updates umucraft-updates.codato.dev
+cloudflared tunnel create umucraft-updates
 mkdir -p /etc/cloudflared
-cp ~/.cloudflared/<TUNNEL_ID>.json ~/.cloudflared/cert.pem /etc/cloudflared/
+# copia as credenciais com nome fixo, sem precisar digitar o ID do túnel
+TUNNEL_ID=$(cloudflared tunnel list -n umucraft-updates -o json \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')
+cp ~/.cloudflared/"$TUNNEL_ID".json /etc/cloudflared/umucraft-updates.json
+cp ~/.cloudflared/cert.pem /etc/cloudflared/
 cat > /etc/cloudflared/config.yml <<'YML'
 tunnel: umucraft-updates
-credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+credentials-file: /etc/cloudflared/umucraft-updates.json
 ingress:
   - hostname: umucraft-updates.codato.dev
     service: http://localhost:80
@@ -139,8 +142,21 @@ cloudflared --config /etc/cloudflared/config.yml service install
 systemctl enable --now cloudflared
 ```
 
-Se o `route dns` reclamar que o registro já existe (apontando pro túnel
-antigo), apague esse registro CNAME no DNS do Cloudflare e rode de novo.
+Se o `service install` disser que o serviço já existe (sobra de uma
+tentativa anterior, por exemplo com token), confira antes com
+`systemctl cat cloudflared` que você está no container **novo**, e então
+`cloudflared service uninstall` e rode o `service install` de novo.
+
+Com o túnel rodando, o domínio ainda aponta pro servidor antigo. Só vire o
+DNS depois de publicar o modpack no painel novo (ver "Ordem pra trocar do servidor antigo"):
+
+```bash
+cloudflared tunnel route dns --overwrite-dns umucraft-updates umucraft-updates.codato.dev
+```
+
+O `--overwrite-dns` substitui o registro que aponta pro túnel antigo; a
+troca vale na hora. Depois disso, desligue o `cloudflared` do container
+antigo.
 
 **Não** coloque senha no resto do host: o launcher precisa de
 `/manifest.json`, `/objects/`, `/profiles/` e `/launcher/` públicos. Só o
@@ -182,7 +198,8 @@ atualizam sozinhos no boot, antes de ler o manifest. Então:
 3. Pelo painel na rede local: crie o perfil (mesmo nome de antes, pra
    instância dos players continuar a mesma), host/porta, notícias, suba o
    pack e publique no **estável**.
-4. Passe o túnel pro container novo (passo 4) e desligue o antigo.
+4. Vire o DNS pro túnel novo (`route dns --overwrite-dns`, passo 4) e
+   desligue o `cloudflared` do antigo.
 5. Cache Rule (passo 5).
 
 Player abre o launcher → atualiza pra 1.2.0 → lê o manifest novo → baixa
